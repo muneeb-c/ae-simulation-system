@@ -7,6 +7,10 @@ from ae_sim.models.mini_ae.model import single_run
 from ae_sim.models.mini_ae.params import MiniAEParams
 from .shared_ui import show_raw_replication_results, show_comparison_table, show_comparison_chart, show_metric_chart, show_ci_chart, show_kpi_cards, show_kpi_comparison_cards, summary_download, download_dict
 
+# Streamlit UI for the Mini A&E model.
+# Handles parameter inputl, simlulation execution, result display, comparison mode, and result export.
+
+# Renders the Mini A&E interface and controls the selected run mode.
 def render_mini_ae_model() -> None:
     st.markdown("## Mini A&E Model")
     st.caption("A simplified A&E patient flow model including registration, triage, consultation, and exit for baseline experimentation..")
@@ -16,6 +20,7 @@ def render_mini_ae_model() -> None:
     params = build_params()
     downtime_on = downtime_enabled(params)
     
+    # Comparison mode is only available for multiple replications when downtime is enabled.
     compararison_mode = st.sidebar.checkbox("Enable Baseline Comparison (for downtime experimentation)", value=False, disabled=(run_mode != "Multiple Replications") or not (downtime_on), key="mini_comparison_mode")
     
     if run_mode != "Multiple Replications":
@@ -44,7 +49,8 @@ def render_mini_ae_model() -> None:
             else:
                 show_replication_summary(summary, download_key="mini_downtime")
                 show_raw_replication_results(replication_results, download_key="mini_downtime_raw")
-                
+
+# Builds a MiniAEPArams object from sidebar input controls             
 def build_params() -> MiniAEParams:
     st.sidebar.markdown("### Mini A&E Parameters")
     
@@ -109,6 +115,7 @@ def build_params() -> MiniAEParams:
         
     return params
         
+# Checks whether any downtime settings have been enabled.
 def downtime_enabled(params: MiniAEParams) -> bool:
     return (
         params.enable_clerk_downtime or
@@ -116,6 +123,7 @@ def downtime_enabled(params: MiniAEParams) -> bool:
         params.enable_doctor_downtime
     )
     
+# Creates a matched baseline scenario by copying the current parameters without downtime settings.
 def build_no_downtime_baseline(params: MiniAEParams) -> MiniAEParams:
     data = params.to_dict()
     data["enable_clerk_downtime"] = False
@@ -123,6 +131,7 @@ def build_no_downtime_baseline(params: MiniAEParams) -> MiniAEParams:
     data["enable_doctor_downtime"] = False
     return MiniAEParams(**data)
 
+# Displays charts, KPI cards, raw results, and CSV export for a single simulation run.
 def show_single_run_results(results: dict[str, float], download_key: str = "mini_single_run_download") -> None:
     st.subheader("Single Run Results")
     
@@ -200,7 +209,7 @@ def show_single_run_results(results: dict[str, float], download_key: str = "mini
         
     download_dict(results, filename="single_run_results.csv", label="Export Single Run Results as CSV", key=download_key)
     
-        
+# Displays mean results, confidence intervals, charts, and CSV export for replications.
 def show_replication_summary(summary: dict[str, dict[str, float]], download_key: str = "mini_replication_summary_download") -> None:
     st.subheader("Replication Summary")
     
@@ -287,6 +296,7 @@ def show_replication_summary(summary: dict[str, dict[str, float]], download_key:
         
     summary_download(summary, filename="replication_summary.csv", label="Export Replication Results as CSV", key=download_key)
         
+# Displays baseline comparison vs downtime comparison outputs.
 def show_comparison(
     baseline_summary: dict[str, dict[str, float]], 
     downtime_summary: dict[str, dict[str, float]],

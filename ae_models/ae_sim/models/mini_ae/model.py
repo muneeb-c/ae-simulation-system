@@ -9,12 +9,17 @@ import simpy
 from ae_sim.common.downtime import resource_downtime_process
 from .params import MiniAEParams
 
+# Implements the simulation logic for the Mini A&E model.
+# UsesSimPy to represent resource, and records waiting tmes, queue lengths, and resource utilisation
+
+# Sampler Function used to generate stoachastic service and arrival times.
 def sample_exponential(rng: random.Random, mean: float) -> float:
     if mean <= 0:
         return 0.0
     return rng.expovariate(1.0 / mean)
 
 @dataclass
+# Stores time weighted averages so average queue size and resouce utilisation can be calculated.
 class TimeWeightedRecord:
     times: list[float] = field(default_factory=lambda: [0.0])
     values: list[float] = field(default_factory=lambda: [0.0])
@@ -53,6 +58,7 @@ class TimeWeightedRecord:
             
         return total_area / (end_time - start_time)
     
+# Extends SimPy Resource to record queue lengths and busy resource counts over time.
 class MonitoredResource(simpy.Resource):
     def __init__(self, env: simpy.Environment, capacity: int, name: str):
         super().__init__(env, capacity=capacity)
@@ -86,6 +92,7 @@ class MonitoredResource(simpy.Resource):
         return rel
 
 @dataclass
+#Stores the main output metrics returned by the Mini A&E simulation run.
 class MiniAEModelResults:
     patients_completed: int
     mean_wait_registration: float
@@ -101,6 +108,8 @@ class MiniAEModelResults:
     utilisation_nurses: float
     utilisation_doctors: float
     
+# Mini A&E Simulation Model.
+# Creates the SimPy environment, resources, random streams, patient counters, and output lists.
 class MiniAEModel:
     def __init__(self, params: MiniAEParams):
         self.params = params
@@ -121,6 +130,7 @@ class MiniAEModel:
         self.response_time: list[float] = []
         self.length_of_stay: list[float] = []
         
+    # Starts arrivals and downtime processes, and runs the simulation.
     def run(self) -> MiniAEModelResults:
         self.env.process(self.arrival_process())
         
@@ -130,6 +140,7 @@ class MiniAEModel:
         
         return self._build_results()
     
+    # Generates patients over time using sampled interarrival times.
     def arrival_process(self) -> simpy.events.Event:
         
         while True:
@@ -140,6 +151,7 @@ class MiniAEModel:
             interarrival_time = sample_exponential(self.rng, self.params.mean_interarrival_time)
             yield self.env.timeout(interarrival_time)
             
+    # Defines the patient pathway through registraton, triage, consulation, and exit.
     def patient_process(self, patient_id: int) -> simpy.events.Event:
         arrival_time = self.env.now
         
@@ -169,6 +181,7 @@ class MiniAEModel:
             
         departure_time = self.env.now
         
+        # Only record completed patients after the warmup period.
         if arrival_time >= self.params.warmup_time:
             self.patients_completed += 1
             
@@ -183,6 +196,7 @@ class MiniAEModel:
             self.response_time.append(response_time)
             self.length_of_stay.append(los)
             
+    # Start downtime process for any resources with downtime enabled.
     def _start_downtime_processes(self) -> None:
         if self.params.enable_clerk_downtime:
             self.env.process(
@@ -220,6 +234,7 @@ class MiniAEModel:
                 )
             )
     
+    # Builds the final results object from records outputs.
     def _build_results(self) -> MiniAEModelResults:
         
         start = self.params.warmup_time
@@ -246,6 +261,7 @@ class MiniAEModel:
         return sum(values) / len(values) if values else 0.0
     
     @staticmethod
+    # Calculates resource utilisation as average busy resource count divided by capacity.
     def _resource_utilisation(resource: MonitoredResource, start_time: float, end_time: float) -> float:
         
         if resource.capacity <= 0 or end_time <= start_time:
@@ -256,7 +272,7 @@ class MiniAEModel:
         
         return max(0.0, min(1.0, utilisation))
     
-
+# Function used by the experiment logic and UI to run a single replication of the Mini A&E model.
 def single_run(params: MiniAEParams) -> dict[str, Any]:
     
     model = MiniAEModel(params)

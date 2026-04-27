@@ -7,6 +7,10 @@ from ae_sim.models.full_ae.model import single_run
 from ae_sim.models.full_ae.params import FullAEParams
 from .shared_ui import show_raw_replication_results, show_comparison_table, show_comparison_chart, show_metric_chart, show_ci_chart, show_kpi_cards, show_kpi_comparison_cards, summary_download, download_dict
 
+# Streamlit UI for the Full A&E model.
+# Handles parameter inputl, simlulation execution, result display, comparison mode, and result export.
+
+# Renders the Full A&E interface and controls the selected run mode.
 def render_full_ae_model() -> None:
     st.markdown("## Full A&E Model")
     st.caption("A more detailed A&E patient flow model including registration, triage, consultation, tests, treatment, review, and exit with branching pathways and additional resources for experimentation.")
@@ -16,6 +20,7 @@ def render_full_ae_model() -> None:
     params = build_params()
     downtime_on = downtime_enabled(params)
     
+    # Comparison mode is only available for multiple replications when downtime is enabled.
     comparison_mode = st.sidebar.checkbox("Enable Baseline Comparison (for downtime experimentation)", value=False, disabled=(run_mode != "Multiple Replications") or not (downtime_on), key="full_comparison_mode")
     
     if run_mode != "Multiple Replications":
@@ -45,6 +50,7 @@ def render_full_ae_model() -> None:
                 show_replication_summary(summary, download_key="full_downtime")
                 show_raw_replication_results(replication_results, download_key="full_downtime_raw")
                 
+# Builds a FullAEPArams object from sidebar input controls
 def build_params() -> FullAEParams:
     st.sidebar.header("Full A&E Parameters")
     
@@ -225,6 +231,7 @@ def build_params() -> FullAEParams:
         
     return params
         
+# Checks whether any downtime settings have been enabled.
 def downtime_enabled(params: FullAEParams) -> bool:
     return (
         params.enable_clerk_downtime or
@@ -233,7 +240,8 @@ def downtime_enabled(params: FullAEParams) -> bool:
         params.enable_test_unit_downtime or
         params.enable_treatment_bay_downtime
     )
-    
+
+# Creates a matched baseline scenario by copying the current parameters without downtime settings.
 def build_no_downtime_baseline(params: FullAEParams) -> FullAEParams:
     data = params.to_dict()
     data["enable_clerk_downtime"] = False
@@ -243,6 +251,7 @@ def build_no_downtime_baseline(params: FullAEParams) -> FullAEParams:
     data["enable_treatment_bay_downtime"] = False
     return FullAEParams(**data)
 
+# Displays charts, KPI cards, raw results, and CSV export for a single simulation run.
 def show_single_run_results(results: dict[str, float], download_key: str = "full_single_run_download") -> None:
     st.subheader("Single Run Results")
     
@@ -351,6 +360,7 @@ def show_single_run_results(results: dict[str, float], download_key: str = "full
         
     download_dict(results, filename="single_run_results.csv", label="Export Single Run Results as CSV", key=download_key)
         
+# Displays mean results, confidence intervals, charts, and CSV export for replications.
 def show_replication_summary(summary: dict[str, dict[str, float]], download_key: str = "full_replication_summary_download") -> None:
     st.subheader("Replication Summary")
     
@@ -469,7 +479,8 @@ def show_replication_summary(summary: dict[str, dict[str, float]], download_key:
         st.json(summary)
         
     summary_download(summary, filename="replication_summary.csv", label="Export Replication Results as CSV", key=download_key)
-        
+
+# Displays baseline comparison vs downtime comparison outputs.
 def show_comparison(
     baseline_summary: dict[str, dict[str, float]], 
     downtime_summary: dict[str, dict[str, float]],

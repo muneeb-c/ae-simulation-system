@@ -9,26 +9,34 @@ import simpy
 from ae_sim.common.downtime import resource_downtime_process
 from .params import FullAEParams
 
+# Implements the simulation logic for the Full A&E model.
+# UsesSimPy to represent resource, and records waiting tmes, queue lengths, resource utilisation, and pathway outcomes
+
+# Sampler Function used to generate stoachastic service and arrival times.
 def sample_exponential(rng: random.Random, mean: float) -> float:
     if mean <= 0:
         return 0.0
     return rng.expovariate(1.0 / mean)
 
+# Sampler Function from a shifted exponential distribution.
 def sample_exponential_shift(rng: random.Random, mean: float, shift: float = 0.0) -> float:
     if mean <= 0:
         return max(0.0, shift)
     value = shift + rng.expovariate(1.0 / mean)
     return max(0.0, value)
 
+# Sampler Function from a gamma distribution for fitted service time behaviour.
 def sample_gamma(rng: random.Random, shape: float, scale: float, shift: float = 0.0) -> float:
     value = shift + rng.gammavariate(shape, scale)
     return max(0.0, value)
 
+# Sampler Function from a Weibill distribution for fitted consultation/treatment times.
 def sample_weibull(rng: random.Random, scale: float, shape: float, shift: float = 0.0) -> float:
     value = shift + rng.weibullvariate(scale, shape)
     return max(0.0, value)
 
 @dataclass
+# Stores time weighted averages so average queue size and resouce utilisation can be calculated.
 class TimeWeightedRecord:
     times: list[float] = field(default_factory=lambda: [0.0])
     values: list[float] = field(default_factory=lambda: [0.0])
@@ -67,6 +75,7 @@ class TimeWeightedRecord:
             
         return total_area / (end_time - start_time)
     
+# Extends SimPy Resource to record queue lengths and busy resource counts over time.
 class MonitoredResource(simpy.Resource):
     def __init__(self, env: simpy.Environment, capacity: int, name: str):
         super().__init__(env, capacity=capacity)
@@ -100,6 +109,7 @@ class MonitoredResource(simpy.Resource):
         return rel
     
 @dataclass
+#Stores the main output metrics returned by the Full A&E simulation run.
 class FullAEModelResults:
     patients_completed: int
     
@@ -131,16 +141,20 @@ class FullAEModelResults:
     n_treatments: int
     n_admitted: int
     
+# Full A&E Simulation Model.
+# Creates the SimPy environment, resources, random streams, patient counters, and output lists.
 class FullAEModel:
     def __init__(self, params: FullAEParams):
         self.params = params
         self.env = simpy.Environment()
         #self.rng = random.Random(self.params.random_seed)
+        # Seperate random streamts are used for arrivals, services, routing, and downtime to improve reproducibility and keep different stochastic processes independent.
         self.arrival_rng = random.Random(self.params.random_seed)
         self.service_rng = random.Random(self.params.random_seed + 1)
         self.routing_rng = random.Random(self.params.random_seed + 2)
         self.downtime_rng = random.Random(self.params.random_seed + 3)
         
+        # Staff and equipment resources used by the Full A&E pathway.
         self.clerks = MonitoredResource(self.env, capacity=self.params.n_clerks, name="Clerks")
         self.nurses = MonitoredResource(self.env, capacity=self.params.n_nurses, name="Nurses")
         self.doctors = MonitoredResource(self.env, capacity=self.params.n_doctors, name="Doctors")
@@ -150,6 +164,7 @@ class FullAEModel:
         self.patient_id = 0
         self.patients_completed = 0
         
+        # Lists used to record patient level waiting time and performance outputs.
         self.wait_registration: list[float] = []
         self.wait_triage: list[float] = []
         self.wait_consultation: list[float] = []
@@ -161,6 +176,7 @@ class FullAEModel:
         self.response_time: list[float] = []
         self.length_of_stay: list[float] = []
         
+        # Pathway outcome counters.
         self.n_discharged = 0
         self.n_tests = 0
         self.n_treatments = 0
@@ -187,6 +203,7 @@ class FullAEModel:
     def _sample_review_time(self) -> float:
         return sample_exponential(self.service_rng, self.params.mean_review_time)
         
+    # Starts arrivals and downtime processes, and runs the simulation.
     def run(self) -> FullAEModelResults:
         self.env.process(self.arrival_process())
         
@@ -196,6 +213,7 @@ class FullAEModel:
         
         return self._build_results()
     
+    # Generates patients over time using sampled interarrival times.
     def arrival_process(self) -> simpy.events.Event:
         
         while True:
@@ -207,10 +225,11 @@ class FullAEModel:
             interarrival_time = self._sample_interarrival_time
             yield self.env.timeout(interarrival_time())
             
+    # Defines the full patient pathway through registraton, triage, consulation, testing, treatment, review, discharge, and admission.
     def patient_process(self, patient_id: int) -> simpy.events.Event:
         arrival_time = self.env.now
         
-        # Registration
+        # Registration - Record time entering the queue, then request the required resource.
         reg_queue_enter = self.env.now
         with self.clerks.request() as req:
             yield req
@@ -242,6 +261,7 @@ class FullAEModel:
         treatment_wait = 0.0
         review_wait = 0.0
         
+        # Route the patient afer consulation based on configured probabilities.
         outcome = self._route_after_consult()
         
         if outcome == "discharge":
@@ -328,6 +348,7 @@ class FullAEModel:
             
         departure_time = self.env.now
         
+        # Only record completed patients after the warmup period.
         if arrival_time >= self.params.warmup_time:
         #if departure_time >= self.params.warmup_time:
             self.patients_completed += 1
@@ -351,6 +372,7 @@ class FullAEModel:
             self.response_time.append(response_time)
             self.length_of_stay.append(los)
     
+    # Route patients after consultation based on configured probabilities.
     def _route_after_consult(self) -> str:
         thais = self.routing_rng.random()
         p1 = self.params.p_discharge_after_consult
@@ -366,6 +388,7 @@ class FullAEModel:
         else:
             return "admit"
         
+    # Route patients after testing based on configured probabilities.
     def _route_after_tests(self) -> str:
         thais = self.routing_rng.random()
         p1 = self.params.p_discharge_after_tests
@@ -378,6 +401,7 @@ class FullAEModel:
         else:
             return "admit"
         
+    # Route patients after treatment based on configured probabilities.
     def _route_after_treatment(self) -> str:
         thais = self.routing_rng.random()
         p1 = self.params.p_discharge_after_treatment
@@ -387,6 +411,7 @@ class FullAEModel:
         else:
             return "admitted"
         
+    # Start downtime process for any resources with downtime enabled.
     def _start_downtime_processes(self) -> None:
         if self.params.enable_clerk_downtime:
             self.env.process(
@@ -448,6 +473,7 @@ class FullAEModel:
                 )
             )
             
+    # Builds the final results object from records outputs.
     def _build_results(self) -> FullAEModelResults:
         start = self.params.warmup_time
         end = self.params.run_time
@@ -485,10 +511,12 @@ class FullAEModel:
         )
         
     @staticmethod
+    # Returns the mean of a list, or 0 if list is empty.
     def _mean(values: list[float]) -> float:
         return sum(values) / len(values) if values else 0.0
     
     @staticmethod
+    # Calculates resource utilisation as average busy resource count divided by capacity.
     def _resource_utilisation(resource: MonitoredResource, start_time: float, end_time: float) -> float:
         
         if resource.capacity <= 0 or end_time <= start_time:
@@ -499,6 +527,7 @@ class FullAEModel:
         
         return max(0.0, min(1.0, utilisation))
     
+# Function used by the experiment logic and UI to run a single replication of the Full A&E model.
 def single_run(params: FullAEParams) -> dict[str, Any]:
 
     model = FullAEModel(params)

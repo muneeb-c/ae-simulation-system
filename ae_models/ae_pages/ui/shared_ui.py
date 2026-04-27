@@ -4,6 +4,7 @@ import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
 
+# Dispays individua replication results in an expandabler table.
 def show_raw_replication_results(replication_results: list[dict[str, float]], download_key: str | None = None) -> None:
     st.markdown("### Individual Replication Results")
     df = pd.DataFrame(replication_results)
@@ -13,6 +14,7 @@ def show_raw_replication_results(replication_results: list[dict[str, float]], do
         st.dataframe(df, use_container_width=True, hide_index=True)
         download_dataframe(df, filename="replication_results.csv", label="Export Replication Results as CSV", key=download_key)
         
+# Builds a comparison dataframe comparing baseline and downtime summaries.
 def build_comparison(
     baseline_summary: dict[str, dict[str, float]],
     downtime_summary: dict[str, dict[str, float]],
@@ -45,6 +47,7 @@ def build_comparison(
     df = pd.DataFrame(rows)
     return df
 
+# the baseline vs downtime comparison table.
 def show_comparison_table(
     baseline_summary: dict[str, dict[str, float]],
     downtime_summary: dict[str, dict[str, float]],
@@ -68,7 +71,8 @@ def show_comparison_table(
     st.dataframe(comparison_rows, use_container_width=True, hide_index=True)
     
     download_dataframe(comparison_rows, filename="baseline_vs_downtime_comparison.csv", label="Export Comparison Table as CSV", key=download_key)
-    
+
+# Displays a horizontal bar chart comapring baseline and downtime values.
 def show_comparison_chart(
     chart_rows: list[dict[str, float | str]],
     title: str = "Baseline vs Downtime Comparison Chart"
@@ -96,6 +100,7 @@ def show_comparison_chart(
     plt.tight_layout()
     st.pyplot(fig)
     
+# Displays a generic bar chart for grouped metrics.
 def show_metric_chart(
     data: dict[str, float],
     title: str,
@@ -112,6 +117,7 @@ def show_metric_chart(
     plt.tight_layout()
     st.pyplot(fig)
     
+# Displays confidenced interval results in a table.
 def show_ci_chart(
     summary: dict[str, dict[str, float]],
     metrics: list[str],
@@ -132,6 +138,7 @@ def show_ci_chart(
         st.markdown(f"### {title}")
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
+# Displays summary KPIs as metric cards.
 def show_kpi_cards(kpis: list[tuple[str, str]]) -> None:
     cols = st.columns(len(kpis))
     for col, (label, value) in zip(cols, kpis):
@@ -188,6 +195,7 @@ def show_kpi_comparison_cards(
         st.write(f"Baseline: {baseline_summary['mean_response_time']['mean']:.2f}")
         st.write(f"Downtime: {downtime_summary['mean_response_time']['mean']:.2f}")
 
+# Converts a dicitonary to CSV and adds a download button.
 def download_dict(data: dict, filename: str, label: str = "Download CSV", key: str | None = None) -> None:
     df = pd.DataFrame([data])
     st.download_button(label=label, data=df.to_csv(index=False), file_name=filename, mime="text/csv", key=key)
