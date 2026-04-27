@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from typing import Any
+
+import simpy
+
+from ae_sim.common.downtime import resource_downtime_process
+from .params import MiniAEParams
+
+def sample_exponential(rng: random.Random, mean: float) -> float:
+    if mean <= 0:
+        return 0.0
+    return rng.expovariate(1.0 / mean)
+
+@dataclass
+class TimeWeightedRecord:
+    times: list[float] = field(default_factory=lambda: [0.0])
+    values: list[float] = field(default_factory=lambda: [0.0])
+    
+    def record(self, time: float, value: float) -> None:
+        if time < self.times[-1]:
+            raise ValueError("Time must be positive.")
+        
+        self.times.append(time)
+        self.values.append(value)
+        
+    def time_average(self, end_time: float, start_time: float = 0.0) -> float:
+        
+        if end_time <= start_time:
+            return 0.0
+        
+        total_area = 0.0
+        
+        for i in range(len(self.times) - 1):
+            interval_start = self.times[i]
+            interval_end = self.times[i + 1]
+            value = self.values[i]
+            
+            overlap_start = max(interval_start, start_time)
+            overlap_end = min(interval_end, end_time)
+            
+            if overlap_start < overlap_end:
+                total_area += value * (overlap_end - overlap_start)
+                
+        final_time = self.times[-1]
+        final_value = self.values[-1]
+        overlap_start = max(final_time, start_time)
+        
+        if end_time > overlap_start:
+            total_area += final_value * (end_time - overlap_start)
+            
+        return total_area / (end_time - start_time)
+    
+class MonitoredResource(simpy.Resource):
+    def __init__(self, env: simpy.Environment, capacity: int, name: str):
+        super().__init__(env, capacity=capacity)
+        self.env = env
+        self.name = name
+        self.queue_monitor = TimeWeightedRecord()
+        self.busy_monitor = TimeWeightedRecord()
+        
+    def _record_state(self) -> None:
+        self.queue_monitor.record(self.env.now, len(self.queue))
+        self.busy_monitor.record(self.env.now, self.count)
+        
+    def request(self, *args, **kwargs) -> simpy.events.Request:
+        self._record_state()
+        req = super().request(*args, **kwargs)
+        self._record_state()
+        
+        def _on_granted(event) -> None:
+            self._record_state()
+        
+        req.callbacks.append(_on_granted)
+        
+        return req
+    
+    def release(self, req: simpy.events.Request) -> simpy.events.Release:
+        self._record_state()
+        rel = super().release(req)
+        
+        self._record_state()
+        
+        return rel
+
+@dataclass
+class MiniAEModelResults:
+    patients_completed: int
+    mean_wait_registration: float
+    mean_wait_triage: float
+    mean_wait_consultation: float
+    mean_total_wait: float
+    mean_response_time: float
+    mean_los: float
+    avg_queue_registration: float
+    avg_queue_triage: float
+    avg_queue_consultation: float
+    utilisation_clerks: float
+    utilisation_nurses: float
+    utilisation_doctors: float
+    
+class MiniAEModel:
+    def __init__(self, params: MiniAEParams):
+        self.params = params
+        self.env = simpy.Environment()
+        self.rng = random.Random(params.random_seed)
+        
+        self.clerks = MonitoredResource(self.env, params.n_clerks, name="Clerks")
+        self.nurses = MonitoredResource(self.env, params.n_nurses, name="Nurses")
+        self.doctors = MonitoredResource(self.env, params.n_doctors, name="Doctors")
+        
+        self.patient_id = 0
+        self.patients_completed = 0
+        
+        self.wait_registration: list[float] = []
+        self.wait_triage: list[float] = []
+        self.wait_consultation: list[float] = []
+        self.total_wait: list[float] = []
+        self.response_time: list[float] = []
+        self.length_of_stay: list[float] = []
+        
+    def run(self) -> MiniAEModelResults:
+        self.env.process(self.arrival_process())
+        
+        self._start_downtime_processes()
+        
+        self.env.run(until=self.params.run_time)
+        
+        return self._build_results()
+    
+    def arrival_process(self) -> simpy.events.Event:
+        
+        while True:
+            self.patient_id += 1
+            patient_id = self.patient_id
+            self.env.process(self.patient_process(patient_id))
+            
+            interarrival_time = sample_exponential(self.rng, self.params.mean_interarrival_time)
+            yield self.env.timeout(interarrival_time)
+            
+    def patient_process(self, patient_id: int) -> simpy.events.Event:
+        arrival_time = self.env.now
+        
+        # Registration
+        reg_queue_enter = self.env.now
+        with self.clerks.request() as req:
+            yield req
+            reg_start = self.env.now
+            reg_wait = reg_start - reg_queue_enter
+            yield self.env.timeout(sample_exponential(self.rng, self.params.mean_registration_time))
+            
+        # Triage
+        triage_queue_enter = self.env.now
+        with self.nurses.request() as req:
+            yield req
+            triage_start = self.env.now
+            triage_wait = triage_start - triage_queue_enter
+            yield self.env.timeout(sample_exponential(self.rng, self.params.mean_triage_time))
+            
+        # Consultation
+        consult_queue_enter = self.env.now
+        with self.doctors.request() as req:
+            yield req
+            consult_start = self.env.now
+            consult_wait = consult_start - consult_queue_enter
+            yield self.env.timeout(sample_exponential(self.rng, self.params.mean_consultation_time))
+            
+        departure_time = self.env.now
+        
+        if arrival_time >= self.params.warmup_time:
+            self.patients_completed += 1
+            
+            total_wait = reg_wait + triage_wait + consult_wait
+            response_time = triage_start - arrival_time
+            los = departure_time - arrival_time
+            
+            self.wait_registration.append(reg_wait)
+            self.wait_triage.append(triage_wait)
+            self.wait_consultation.append(consult_wait)
+            self.total_wait.append(total_wait)
+            self.response_time.append(response_time)
+            self.length_of_stay.append(los)
+            
+    def _start_downtime_processes(self) -> None:
+        if self.params.enable_clerk_downtime:
+            self.env.process(
+                resource_downtime_process(
+                    env=self.env,
+                    rng=self.rng,
+                    resource=self.clerks,
+                    downtime_interval=self.params.clerk_downtime_interval,
+                    downtime_duration=self.params.clerk_downtime_duration,
+                    name="Clerk Downtime"
+                )
+            )
+            
+        if self.params.enable_nurse_downtime:
+            self.env.process(
+                resource_downtime_process(
+                    env=self.env,
+                    rng=self.rng,
+                    resource=self.nurses,
+                    downtime_interval=self.params.nurse_downtime_interval,
+                    downtime_duration=self.params.nurse_downtime_duration,
+                    name="Nurse Downtime",
+                )
+            )
+            
+        if self.params.enable_doctor_downtime:
+            self.env.process(
+                resource_downtime_process(
+                    env=self.env,
+                    rng=self.rng,
+                    resource=self.doctors,
+                    downtime_interval=self.params.doctor_downtime_interval,
+                    downtime_duration=self.params.doctor_downtime_duration,
+                    name="Doctor Downtime"
+                )
+            )
+    
+    def _build_results(self) -> MiniAEModelResults:
+        
+        start = self.params.warmup_time
+        end = self.params.run_time
+        
+        return MiniAEModelResults(
+            patients_completed=self.patients_completed,
+            mean_wait_registration=self._mean(self.wait_registration),
+            mean_wait_triage=self._mean(self.wait_triage),
+            mean_wait_consultation=self._mean(self.wait_consultation),
+            mean_total_wait=self._mean(self.total_wait),
+            mean_response_time=self._mean(self.response_time),
+            mean_los=self._mean(self.length_of_stay),
+            avg_queue_registration=self.clerks.queue_monitor.time_average(end, start),
+            avg_queue_triage=self.nurses.queue_monitor.time_average(end, start),
+            avg_queue_consultation=self.doctors.queue_monitor.time_average(end, start),
+            utilisation_clerks=self._resource_utilisation(self.clerks, start, end),
+            utilisation_nurses=self._resource_utilisation(self.nurses, start, end),
+            utilisation_doctors=self._resource_utilisation(self.doctors, start, end)
+        )
+    
+    @staticmethod
+    def _mean(values: list[float]) -> float:
+        return sum(values) / len(values) if values else 0.0
+    
+    @staticmethod
+    def _resource_utilisation(resource: MonitoredResource, start_time: float, end_time: float) -> float:
+        
+        if resource.capacity <= 0 or end_time <= start_time:
+            return 0.0
+        
+        avg_busy = resource.busy_monitor.time_average(end_time, start_time)
+        utilisation = avg_busy / resource.capacity
+        
+        return max(0.0, min(1.0, utilisation))
+    
+
+def single_run(params: MiniAEParams) -> dict[str, Any]:
+    
+    model = MiniAEModel(params)
+    results = model.run()
+    
+    return {
+        "patients_completed": results.patients_completed,
+        "mean_wait_registration": results.mean_wait_registration,
+        "mean_wait_triage": results.mean_wait_triage,
+        "mean_wait_consultation": results.mean_wait_consultation,
+        "mean_total_wait": results.mean_total_wait,
+        "mean_response_time": results.mean_response_time,
+        "mean_los": results.mean_los,
+        "avg_queue_registration": results.avg_queue_registration,
+        "avg_queue_triage": results.avg_queue_triage,
+        "avg_queue_consultation": results.avg_queue_consultation,
+        "utilisation_clerks": results.utilisation_clerks,
+        "utilisation_nurses": results.utilisation_nurses,
+        "utilisation_doctors": results.utilisation_doctors
+    }
